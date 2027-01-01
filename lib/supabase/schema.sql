@@ -1,126 +1,110 @@
--- 1. User profiles (artists & clients + direct payment handles)
+-- Enable pgcrypto for gen_random_uuid()
+create extension if not exists "pgcrypto";
+
+-- 1. Profiles table (linked to Supabase Auth users)
 create table if not exists public.profiles (
-  id uuid primary key references auth.users (id) on delete cascade,
-  username text unique not null,
+  id uuid references auth.users on delete cascade primary key,
+  username text unique,
   display_name text,
-  role text not null default 'client' check (role in ('artist', 'client', 'both')),
-  bio text default '',
+  bio text,
   avatar_url text,
-  direct_payment_notes text default '', -- e.g. UPI / PayPal / Ko-fi / invoice instructions
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
+  created_at timestamptz default now() not null,
+  updated_at timestamptz default now() not null
 );
 
--- 2. Artworks / portfolio items (copyright & preview vs full-res tracking)
+-- 2. Artworks table
 create table if not exists public.artworks (
-  id uuid primary key default gen_random_uuid(),
-  artist_id uuid not null references public.profiles (id) on delete cascade,
+  id uuid default gen_random_uuid() primary key,
+  artist_id uuid references public.profiles(id) on delete cascade not null,
   title text not null,
-  description text default '',
-  preview_url text not null,          -- watermarked / low-res public preview
-  fullres_storage_key text,           -- private R2/S3/Supabase object key
-  copyright_notice text not null default 'All rights reserved. Non-AI human-made work.',
-  license_type text not null default 'personal_use',
-  is_published boolean not null default true,
-  created_at timestamptz not null default now()
+  description text,
+  preview_url text not null,
+  full_res_url text,
+  copyright_notice text default '© All Rights Reserved' not null,
+  license_type text default 'Personal Use Only' not null,
+  is_published boolean default false not null,
+  created_at timestamptz default now() not null,
+  updated_at timestamptz default now() not null
 );
 
--- 3. Commissions (direct workflow without platform fees)
+-- 3. Commissions table
 create table if not exists public.commissions (
-  id uuid primary key default gen_random_uuid(),
-  client_id uuid not null references public.profiles (id) on delete cascade,
-  artist_id uuid not null references public.profiles (id) on delete cascade,
+  id uuid default gen_random_uuid() primary key,
+  client_id uuid references public.profiles(id) on delete cascade not null,
+  artist_id uuid references public.profiles(id) on delete cascade not null,
   title text not null,
-  brief text not null,
-  budget_amount numeric(12, 2),
-  currency text not null default 'USD',
-  status text not null default 'requested' check (
-    status in ('requested', 'accepted', 'in_progress', 'delivered', 'completed', 'cancelled')
-  ),
-  payment_status text not null default 'unpaid' check (
-    payment_status in ('unpaid', 'deposit_sent', 'paid_direct')
-  ),
-  delivery_notes text default '',
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
+  brief text,
+  status text default 'pending' not null,
+  agreed_price numeric(10, 2),
+  created_at timestamptz default now() not null,
+  updated_at timestamptz default now() not null
 );
 
--- Auto-create a profile row when a new auth user signs up
-create or replace function public.handle_new_user()
-returns trigger
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  base_username text;
-begin
-  base_username := coalesce(
-    nullif(new.raw_user_meta_data->>'username', ''),
-    'artist_' || left(replace(new.id::text, '-', ''), 8)
-  );
-
-  insert into public.profiles (id, username, display_name)
-  values (
-    new.id,
-    base_username,
-    coalesce(new.raw_user_meta_data->>'full_name', base_username)
-  )
-  on conflict (id) do nothing;
-
-  return new;
-end;
-$$;
-
-drop trigger if exists on_auth_user_created on auth.users;
-create trigger on_auth_user_created
-  after insert on auth.users
-  for each row execute procedure public.handle_new_user();
-
--- Enable Row Level Security
+-- Enable Row Level Security (RLS)
 alter table public.profiles enable row level security;
 alter table public.artworks enable row level security;
 alter table public.commissions enable row level security;
 
 -- Profiles policies
+drop policy if exists "Profiles are viewable by everyone" on public.profiles;
 create policy "Profiles are viewable by everyone"
   on public.profiles for select
   using (true);
 
+drop policy if exists "Users can insert their own profile" on public.profiles;
 create policy "Users can insert their own profile"
   on public.profiles for insert
   with check (auth.uid() = id);
 
+drop policy if exists "Users can update their own profile" on public.profiles;
 create policy "Users can update their own profile"
   on public.profiles for update
   using (auth.uid() = id);
 
 -- Artworks policies
+drop policy if exists "Published artworks are viewable by everyone" on public.artworks;
 create policy "Published artworks are viewable by everyone"
   on public.artworks for select
   using (is_published = true or auth.uid() = artist_id);
 
+drop policy if exists "Artists can insert their own artworks" on public.artworks;
 create policy "Artists can insert their own artworks"
   on public.artworks for insert
   with check (auth.uid() = artist_id);
 
+drop policy if exists "Artists can update their own artworks" on public.artworks;
 create policy "Artists can update their own artworks"
   on public.artworks for update
   using (auth.uid() = artist_id);
 
+drop policy if exists "Artists can delete their own artworks" on public.artworks;
 create policy "Artists can delete their own artworks"
   on public.artworks for delete
   using (auth.uid() = artist_id);
 
 -- Commissions policies
+drop policy if exists "Participants can view their commissions" on public.commissions;
 create policy "Participants can view their commissions"
   on public.commissions for select
   using (auth.uid() = client_id or auth.uid() = artist_id);
 
+drop policy if exists "Clients can create commissions" on public.commissions;
 create policy "Clients can create commissions"
   on public.commissions for insert
   with check (auth.uid() = client_id);
 
+drop policy if exists "Participants can update their commissions" on public.commissions;
 create policy "Participants can update their commissions"
   on public.commissions for update
   using (auth.uid() = client_id or auth.uid() = artist_id);
+
+  -- Table-level permissions for Supabase API roles
+grant usage on schema public to anon, authenticated;
+
+grant select on public.profiles to anon, authenticated;
+grant insert, update on public.profiles to authenticated;
+
+grant select on public.artworks to anon, authenticated;
+grant insert, update, delete on public.artworks to authenticated;
+
+grant select, insert, update on public.commissions to authenticated;
