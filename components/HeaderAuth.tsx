@@ -15,7 +15,17 @@ export function HeaderAuth() {
   }, []);
 
   if (email) {
-    return <span className="text-zinc-300">{email}</span>;
+    return (
+      <div className="flex items-center gap-4 text-sm">
+        <Link href="/upload" className="text-zinc-300 hover:text-white">
+          Upload
+        </Link>
+        <Link href="/profile" className="text-zinc-300 hover:text-white">
+          Profile
+        </Link>
+        <span className="text-zinc-400">{email}</span>
+      </div>
+    );
   }
 
   return (

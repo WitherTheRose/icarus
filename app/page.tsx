@@ -17,6 +17,7 @@ async function ArtworkFeed() {
   if (artworksError) {
     return (
       <p className="mt-3 text-sm text-amber-300">
+        Supabase error: <code>{artworksError.message}</code>
         Database tables aren&apos;t live yet—run{" "}
         <code>supabase/schema.sql</code> in the Supabase SQL Editor to load
         artworks.

@@ -108,3 +108,6 @@ grant select on public.artworks to anon, authenticated;
 grant insert, update, delete on public.artworks to authenticated;
 
 grant select, insert, update on public.commissions to authenticated;
+
+alter table public.artworks
+add column if not exists full_res_url text;
